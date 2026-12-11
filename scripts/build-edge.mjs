@@ -3,6 +3,8 @@ import fs from "fs"
 import path from "path"
 import { fileURLToPath } from "url"
 
+import { readFrontendSourceMarker } from "./frontend-source.mjs"
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 /**
@@ -145,12 +147,13 @@ async function build() {
   // 构建期日志：区分前端来源。openlist-web 不写官方版本戳，此时若仍配置了
   // ASSET_URLS，运行时会把 CDN 地址拼到不存在的哈希上（404），必须提醒清空。
   try {
-    const html = fs.readFileSync("dist/index.html", "utf-8")
-    const m = html.match(/<meta\s+name=["']frontend-version["']\s+content=["']([^"']+)["']/i)
+    // 优先信 fetch 阶段写下的来源标记；无标记时回退 dist/index.html 的版本戳判断
+    const marker = readFrontendSourceMarker()?.source
+    const m = fs.readFileSync("dist/index.html", "utf-8").match(/<meta\s+name=["']frontend-version["']\s+content=["']([^"']+)["']/i)
     console.log(
-      m
-        ? `前端来源：官方 OpenList-Frontend (版本 ${m[1]})`
-        : "前端来源：openlist-web（未写官方版本戳）；如已配置 ASSET_URLS 请清空，第三方前端资产哈希与官方 CDN 不匹配",
+      (marker ? marker === "openlist-web" : !m)
+        ? "前端来源：openlist-web（未写官方版本戳）；如已配置 ASSET_URLS 请清空，第三方前端资产哈希与官方 CDN 不匹配"
+        : `前端来源：官方 OpenList-Frontend${m ? ` (版本 ${m[1]})` : ""}`,
     )
   } catch {
     // dist/index.html 不存在时交给后续构建报错，这里不额外处理

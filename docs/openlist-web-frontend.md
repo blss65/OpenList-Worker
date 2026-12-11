@@ -19,7 +19,81 @@
 
 ---
 
-## 2. 用法 A：本仓库构建期切换
+## 2. 如何切换前端
+
+按「可发现性」从高到低排列，任选一种即可。
+
+### 1）交互切换（推荐，不用记变量）
+
+```bash
+# 只交互选择并拉取前端产物
+pnpm run frontend:pick
+
+# 交互选择 + 完整构建
+pnpm run build:pick
+```
+
+会提示两项，**直接回车即选官方前端**：
+
+```text
+选择前端来源：
+  1) 官方 OpenList-Frontend（默认，回车即选）
+  2) openlist-web（第三方前端）
+请输入序号 [1]:
+```
+
+输入 `2`（或 `openlist-web`）切到第三方前端；输入无法识别时会再问一次，仍无法识别则取默认官方前端并打印说明。
+
+### 2）命令切换
+
+```bash
+# 只拉取 openlist-web 的 dist 到 dist/
+pnpm run fetch:frontend:web
+
+# 拉取 openlist-web 的 dist 并完成后续构建（等价于官方 build 的替换版）
+pnpm run build:web
+```
+
+### 3）变量切换
+
+```bash
+FRONTEND_SOURCE=openlist-web pnpm run build
+```
+
+配套变量：
+
+| 变量 | 说明 |
+| --- | --- |
+| `FRONTEND_SOURCE` | `official`（默认）或 `openlist-web`（兼容别名 `web`，大小写与下划线不敏感） |
+| `FRONTEND_VERSION` | 前端版本；openlist-web 下为 Release tag，例如 `v0.1.0`，不设置时取 `releases/latest` |
+| `FRONTEND_MIRROR` | GitHub 下载加速前缀，拼在 `https://github.com` 之前，形如 `https://mirror.example/` |
+| `FRONTEND_WEB_REPO` | openlist-web 仓库，默认 `FlintyLemming/openlist-web` |
+
+优先级：**命令行参数 > `FRONTEND_SOURCE` > 交互提示 > 默认官方前端**。命令行参数包括 `--source=openlist-web`、`--source openlist-web`、`--official`、`--openlist-web`、`--ask`（强制交互）、`--no-ask`（禁止交互）。
+
+### 4）自查当前来源
+
+```bash
+pnpm run frontend:current
+```
+
+输出当前生效来源、判定方式（参数 / 环境变量 / 交互 / 默认），以及全部可用开关与切换命令。
+
+### 5）回滚到官方前端
+
+```bash
+pnpm run build
+```
+
+不设任何变量、非交互环境即官方前端；也可以显式执行 `node scripts/fetch-frontend.mjs --official`。
+
+> **CI 与平台自动构建**（GitHub Actions、EdgeOne、Vercel、ESA 等）属于**非交互环境**，不会弹出选择提示，固定走官方前端，因此线上构建永远不会被交互阻塞。需要构建第三方前端时，请显式设置 `FRONTEND_SOURCE=openlist-web`（例如 `pnpm run build:web` 或 `buildCommand` 里带变量）。
+
+> 非法取值（如 `FRONTEND_SOURCE=foo`）会**直接报错并列出可选值**，以非 0 退出码终止，不会静默回退到官方前端。
+
+---
+
+## 3. 用法 A：本仓库构建期切换
 
 ```bash
 # 只拉取 openlist-web 的 dist 到 dist/
@@ -53,7 +127,7 @@ pnpm run build
 
 ---
 
-## 3. 用法 B：已部署 Go 版 OpenList 的一键脚本
+## 4. 用法 B：已部署 Go 版 OpenList 的一键脚本
 
 面向「服务器上已经在运行 OpenList」的场景，在服务器上执行：
 
@@ -97,7 +171,7 @@ OpenList 数据目录 [/etc/openlist]:
 
 ---
 
-## 4. 更新、切回原版与其他参数
+## 5. 更新、切回原版与其他参数
 
 - **更新**：重新执行同一条命令即可（拉取最新 Release、重新校验、覆盖 `openlist-web/`、重启）。
 - **切回原版**：加 `--revert`，脚本会备份并清空 `config.json` 的 `dist_dir`，然后重启；`openlist-web/` 里的前端文件会保留（不删除），方便再次切换回来。
@@ -118,7 +192,7 @@ OpenList 数据目录 [/etc/openlist]:
 
 ---
 
-## 5. OpenWrt
+## 6. OpenWrt
 
 用 `opkg` / `apk` 安装的 OpenList：
 
@@ -129,7 +203,7 @@ OpenList 数据目录 [/etc/openlist]:
 
 ---
 
-## 6. 已知限制
+## 7. 已知限制
 
 - openlist-web 产物若缺少 `/public/init_status` 与 `/@init`，**首次初始化向导不可用**：全新部署请先用官方前端完成管理员初始化，再切到 openlist-web。本仓库在 openlist-web 模式下会打印警告但不会中断构建。
 - **不要为第三方前端配置 `ASSET_URLS`**：该变量指向官方 CDN 上的官方产物，哈希与 openlist-web 不一致，会导致静态资源 404。切换前请清空。
@@ -137,7 +211,7 @@ OpenList 数据目录 [/etc/openlist]:
 
 ---
 
-## 7. 与本仓库的关系
+## 8. 与本仓库的关系
 
 本仓库只增加了一个可选的 **前端来源**：
 

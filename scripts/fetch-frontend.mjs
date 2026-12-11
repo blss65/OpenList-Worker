@@ -5,16 +5,26 @@
  * OpenList-Frontend 提供（通过 backend 字段在运行时探测 GO/TS 模式）。
  *
  * 产物来源优先级（高 -> 低）：
+ *   0. 先确定「前端来源」（official / openlist-web），由 scripts/frontend-source.mjs
+ *      统一解析，判定优先级：CLI 参数 > FRONTEND_SOURCE 环境变量 > 交互提示 >
+ *      默认 official（详见下方「前端来源」小节）
  *   1. FRONTEND_DIST 环境变量：已构建好的 dist 目录路径（最快，CI 缓存场景）
- *   2. FRONTEND_SOURCE=openlist-web：改用第三方前端 openlist-web 的预构建 dist
+ *   2. 来源为 openlist-web：改用第三方前端 openlist-web 的预构建 dist
  *      （GitHub Release 下载 + SHA256 校验，见 scripts/frontend-openlist-web.mjs；
- *      默认 FRONTEND_SOURCE=official，不改变原有行为）
+ *      默认 official，不改变原有行为）
  *   3. FRONTEND_REPO 环境变量：本地官方前端仓库路径（自动 install + build）
  *   4. 同级目录 ../OpenList-Frontend（monorepo 布局，自动探测，自动 install + build）
  *   5. 默认：下载 npm 上【已发布】且兼容 Worker 初始化协议的 dist（版本取
  *      registry 的 latest，可用 FRONTEND_VERSION 固定）
  *   6. 发布版尚未包含 Worker 初始化协议，或 FRONTEND_BUILD_FROM_SOURCE=1：
  *      从 Git 克隆前端 main 分支并现构建
+ *
+ * 前端来源（scripts/frontend-source.mjs）：
+ *   - CLI 参数：--source=openlist-web / --source openlist-web / --official /
+ *     --openlist-web / --ask（强制交互）/ --no-ask（禁止交互）
+ *   - 环境变量：FRONTEND_SOURCE=official | openlist-web（兼容别名 web）
+ *   - 交互：TTY 且非 CI 时提示两项（回车 = 官方前端）；CI 与平台自动构建不提示
+ *   - 非法取值直接抛错并非 0 退出，绝不静默回退官方前端
  *
  * 为什么默认取「已发布 dist」而不是「克隆 main 现构建」：
  *   前端产物是内容哈希文件名（/assets/index-XXXX.js），而 CDN（jsdelivr /
@@ -36,6 +46,11 @@
  *   FRONTEND_VERSION=4.2.6 node scripts/fetch-frontend.mjs
  *   FRONTEND_BUILD_FROM_SOURCE=1 node scripts/fetch-frontend.mjs
  *   FRONTEND_SOURCE=openlist-web node scripts/fetch-frontend.mjs
+ *   node scripts/fetch-frontend.mjs --source=openlist-web
+ *   node scripts/fetch-frontend.mjs --source openlist-web
+ *   node scripts/fetch-frontend.mjs --official
+ *   node scripts/fetch-frontend.mjs --openlist-web
+ *   node scripts/fetch-frontend.mjs --ask
  *   node scripts/fetch-frontend.mjs
  */
 
@@ -46,6 +61,12 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { fetchOpenlistWebDist } from "./frontend-openlist-web.mjs"
+import {
+  clearFrontendSourceMarker,
+  describeOrigin,
+  resolveFrontendSource,
+  writeFrontendSourceMarker,
+} from "./frontend-source.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 // 始终以仓库根目录为基准（无论从哪个 cwd 调用）
@@ -385,7 +406,7 @@ function installOpenlistWebDist(src) {
   replaceDist(src, { stampVersion: false })
   if (!supportsWorkerSetup(DEST)) {
     console.warn(
-      "  [fetch-frontend] openlist-web 产物缺少 /public/init_status 或 /@init：首次初始化向导可能不可用，建议先用官方前端完成初始化",
+      "  [fetch-frontend] openlist-web 产物缺少 /public/init_status 或 /@init：首次初始化向导可能不可用，可先用官方前端完成初始化后再切回 openlist-web",
     )
   }
   if (String(process.env.ASSET_URLS || "").trim()) {
@@ -395,25 +416,11 @@ function installOpenlistWebDist(src) {
   }
 }
 
-async function main() {
-  console.log("[fetch-frontend] Fetching official frontend build artifacts...")
-
-  // 1. 本地已构建产物目录（显式指定）
-  const localDist = process.env.FRONTEND_DIST
-  if (localDist) {
-    const src = path.resolve(localDist)
-    requireDist(src)
-    replaceDist(src)
-    return
-  }
-
-  // 2. 第三方前端 openlist-web（GitHub Release 预构建 dist + SHA256 校验）。
-  //    显式开关，默认 official 走原有全部流程，行为不变。
-  if ((process.env.FRONTEND_SOURCE || "").trim() === "openlist-web") {
-    await fetchOpenlistWebDist({ install: installOpenlistWebDist })
-    return
-  }
-
+/**
+ * 官方前端链路（原有全部逻辑，保持不变）：
+ * 本地仓库 -> 同级仓库 -> 已发布 dist -> 克隆 main 现构建。
+ */
+async function installOfficialFrontend() {
   // 3. 本地前端仓库目录（显式指定）
   const localRepo = process.env.FRONTEND_REPO
   if (localRepo) {
@@ -454,9 +461,49 @@ async function main() {
   }
 }
 
+async function main() {
+  console.log("[fetch-frontend] Fetching official frontend build artifacts...")
+
+  // 1. 本地已构建产物目录（显式指定）：最高优先级，不参与来源解析与交互
+  const localDist = process.env.FRONTEND_DIST
+  if (localDist) {
+    const src = path.resolve(localDist)
+    requireDist(src)
+    replaceDist(src)
+    // 来源未知：清掉上一轮的标记，避免 build-edge 回显过期来源
+    clearFrontendSourceMarker()
+    return
+  }
+
+  // 2. 统一解析前端来源（参数 > FRONTEND_SOURCE > 交互 > 默认 official）。
+  //    非法取值会抛错，由顶层 catch 非 0 退出——绝不静默回退官方前端。
+  const { source, origin } = await resolveFrontendSource()
+  console.log(`前端来源：${source}（判定方式：${describeOrigin(origin)}）`)
+
+  // 3. 第三方前端 openlist-web（GitHub Release 预构建 dist + SHA256 校验）
+  if (source === "openlist-web") {
+    await fetchOpenlistWebDist({ install: installOpenlistWebDist })
+    // 标记文件供 build-edge 构建期回显来源，写失败只警告
+    writeFrontendSourceMarker("openlist-web", origin)
+    return
+  }
+
+  // 4. 官方前端：原有全部逻辑不变
+  await installOfficialFrontend()
+  writeFrontendSourceMarker("official", origin)
+}
+
 try {
   await main()
 } catch (err) {
-  console.error("[fetch-frontend] Failed:", err?.message || err)
+  const msg = err?.message || String(err)
+  // 非法来源属于用户输入错误，补一行开关提示再退出（不吞掉错误）
+  if (/无效的前端来源/.test(msg)) {
+    console.error(
+      "[fetch-frontend] 前端来源配置错误；可用 FRONTEND_SOURCE=official|openlist-web，" +
+        "或使用 --official / --openlist-web / --ask 参数",
+    )
+  }
+  console.error("[fetch-frontend] Failed:", msg)
   process.exit(1)
 }
