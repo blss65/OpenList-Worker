@@ -156,15 +156,15 @@ function installToDist(src) {
 }
 
 /**
- * 下载并安装 openlist-web 预构建 dist。
+ * 下载 + 校验 + 解压 openlist-web 的预构建 dist，返回解压出的产物根目录。
  *
- * @param {{ install?: (src: string) => void }} [options]
- *   install：接管「复制到 dist」这一步。fetch-frontend.mjs 传入自己的 replaceDist
- *   （并关闭官方版本戳），以共享 manifest / crossorigin 等一致性处理；不传时
- *   本模块自行安装，便于单独运行本脚本排查问题。
- * @returns {Promise<{ version: string, dist: string }>}
+ * 调用方负责在 finally 中删除返回的 tmp 目录。抽成独立函数是为了让
+ * scripts/build-frontends.mjs 能复用「下载 + SHA256 校验」能力而不落 dist/
+ * （双前端构建需要先暂存、做 /web 前缀隔离，再复制到 dist/web/）。
+ *
+ * @returns {Promise<{ src: string, version: string, tmp: string }>}
  */
-export async function fetchOpenlistWebDist(options = {}) {
+async function prepareOpenlistWebDist() {
   const version = (process.env.FRONTEND_VERSION || "").trim()
   const label = version || "latest"
   console.log(`[openlist-web] Source: ${REPO} (${label})`)
@@ -196,16 +196,59 @@ export async function fetchOpenlistWebDist(options = {}) {
     if (!src) {
       throw new Error(`解压后未找到 index.html（产物不完整）: ${unpack}`)
     }
+    return { src, version: label, tmp }
+  } catch (err) {
+    fs.rmSync(tmp, { recursive: true, force: true })
+    throw err
+  }
+}
 
+/**
+ * 只下载 openlist-web 产物到指定目录（不碰 dist/）。
+ *
+ * 双前端构建（scripts/build-frontends.mjs）用它把产物落到临时暂存目录，
+ * 之后做 /web-assets/ 等前缀隔离，再复制进 dist/web/。目标目录存在时先清空。
+ *
+ * @param {{ destDir: string }} options
+ * @returns {Promise<{ version: string, dist: string }>}
+ */
+export async function downloadOpenlistWebDist(options = {}) {
+  const destDir = options.destDir ? path.resolve(options.destDir) : ""
+  if (!destDir) throw new Error("downloadOpenlistWebDist: destDir 不能为空")
+
+  const prepared = await prepareOpenlistWebDist()
+  try {
+    fs.rmSync(destDir, { recursive: true, force: true })
+    fs.mkdirSync(path.dirname(destDir), { recursive: true })
+    console.log(`  Staging openlist-web dist: ${prepared.src} -> ${destDir}`)
+    fs.cpSync(prepared.src, destDir, { recursive: true })
+    return { version: prepared.version, dist: destDir }
+  } finally {
+    fs.rmSync(prepared.tmp, { recursive: true, force: true })
+  }
+}
+
+/**
+ * 下载并安装 openlist-web 预构建 dist。
+ *
+ * @param {{ install?: (src: string) => void }} [options]
+ *   install：接管「复制到 dist」这一步。fetch-frontend.mjs 传入自己的 replaceDist
+ *   （并关闭官方版本戳），以共享 manifest / crossorigin 等一致性处理；不传时
+ *   本模块自行安装，便于单独运行本脚本排查问题。
+ * @returns {Promise<{ version: string, dist: string }>}
+ */
+export async function fetchOpenlistWebDist(options = {}) {
+  const prepared = await prepareOpenlistWebDist()
+  try {
     if (typeof options.install === "function") {
-      options.install(src)
+      options.install(prepared.src)
     } else {
-      installToDist(src)
+      installToDist(prepared.src)
     }
     console.log(`[openlist-web] Product: ${DEST}`)
-    return { version: label, dist: DEST }
+    return { version: prepared.version, dist: DEST }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true })
+    fs.rmSync(prepared.tmp, { recursive: true, force: true })
   }
 }
 

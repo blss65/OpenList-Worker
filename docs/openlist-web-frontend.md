@@ -1,5 +1,164 @@
 # 可选前端：openlist-web
 
+## 0. 页面内热切换（同域双前端）
+
+**默认页面是官方前端。** 构建时如果 openlist-web 产物也下载成功，`dist/` 会同时包含两套前端：
+
+```text
+dist/
+├── index.html            # 官方前端壳（默认）
+├── assets/ static/ images/ streamer/                  # 官方前端资源
+├── web/index.html        # openlist-web 壳
+└── web-assets/ web-static/ web-images/ web-streamer/  # 新前端资源（加 web- 前缀隔离）
+```
+
+> 为什么新前端的资源目录在 `dist/` 根而不是 `dist/web/` 下：产物里的引用是**根绝对路径**
+> `/web-assets/xxx.js`，浏览器从站点根解析，因此目录必须位于 `dist/web-assets/`；`dist/web/`
+> 只放壳文件 `index.html`。
+
+- 页面右上角（或设置页里主题按钮旁边）会出现一个 **「切换到新前端」** 按钮。构建期注入到
+  `index.html` 的脚本会优先把它插在「主题 / 暗夜切换」按钮旁边；探测不到时降级为右上角悬浮按钮。
+- 点击后脚本写入 cookie `oe_frontend=web`（`path=/; max-age=31536000; SameSite=Lax`）并刷新页面，
+  边缘中间件 `middleware.js` 按该 cookie 把导航请求改写到 `/web/index.html`，于是 **URL 不变、内容变成新前端**。
+  在 `/web/` 页面里同一个位置会出现 **「切换到官方前端」**，点击把 cookie 写回 `official` 并刷新。
+- 新前端在 `/web/` 下，资源前缀是 `/web-assets/`、`/web-static/`、`/web-images/`、`/web-streamer/`
+  （构建时把产物里的 `/assets/` 等根绝对路径替换掉，并同步重命名顶层目录），因此与官方前端的
+  `/assets/` 不冲突。
+- **清除 cookie 即回到默认**：在浏览器开发者工具里删掉 `oe_frontend`，刷新后就是官方前端。
+- 如果构建时 **openlist-web 下载失败**，构建只打印警告并继续（退出码 0），`dist/web` 不存在，
+  **按钮不会出现**，站点只有官方前端 —— 这是预期行为。此时如果浏览器还留着上次的
+  `oe_frontend=web` cookie，访问会 404，删除该 cookie 即恢复。
+
+## 0.1 完整的部署与更新方案
+
+### 首次部署（EdgeOne Pages）
+
+1. EdgeOne 控制台 → Pages → 导入 Git 仓库（本仓库）。
+2. 构建设置：
+
+   | 项 | 值 |
+   | --- | --- |
+   | 安装命令 | `pnpm install --no-frozen-lockfile` |
+   | 构建命令 | `pnpm run build` |
+   | 输出目录 | `dist` |
+   | Node 版本 | `22` |
+
+   （这些值仓库里已有：`edgeone.json` 的 `installCommand` / `buildCommand` / `outputDirectory` / `nodeVersion`，
+   控制台一般会自动读取。）
+3. 环境变量：
+
+   | 变量 | 必填 | 说明 |
+   | --- | --- | --- |
+   | `JWT_SECRET` | **是** | 令牌签名与敏感字段加密密钥，`openssl rand -hex 32` 生成 |
+   | `ASSET_URLS` | 否 | **双前端下建议留空**。它指向官方 CDN 上的官方前端产物，哈希与新前端不一致，会让第三方前端静态资源 404 |
+   | `DEFAULT_FRONTEND` | 否 | `official`（默认）或 `openlist-web`，只影响构建日志提示与默认 cookie 说明，不改变目录布局 |
+   | `FRONTEND_VERSION` | 否 | 固定前端版本，见下文「版本固定与回滚」 |
+   | `FRONTEND_MIRROR` | 否 | GitHub 下载加速前缀，见下文 |
+
+### 仅更新后端（本体程序）
+
+不动前端，只把上游后端代码更新到最新：
+
+```bash
+git pull                     # 或拉取上游 release 分支
+pnpm install --no-frozen-lockfile
+pnpm run build               # 双前端 + 云函数产物
+# 然后触发部署（控制台「重新部署」，或推送到已连接的仓库）
+```
+
+> 注意 `pnpm run build` 会重新下载最新前端，若只想更新后端、锁定现有前端版本，
+> 请显式带上 `FRONTEND_VERSION=<当前版本> pnpm run build`。
+
+### 仅更新前端（官方前端）
+
+后端代码不动：
+
+```bash
+pnpm run fetch:frontend                      # 拉取官方前端最新 dist 到 dist/
+# 或固定版本：
+FRONTEND_VERSION=4.2.6 pnpm run fetch:frontend
+
+pnpm run build:dual                          # 保留官方前端 + 重新拉取 openlist-web + 注入开关
+# 触发部署
+```
+
+> `fetch:frontend` 只把官方前端落进 `dist/`，不会构建云函数；`build:dual` 会再拉一次官方前端
+> （即覆盖上一步），所以更简单的写法是直接一条：
+>
+> ```bash
+> pnpm run build:dual            # 最新
+> FRONTEND_VERSION=4.2.6 pnpm run build:dual   # 固定官方前端版本
+> ```
+>
+> 若本次还要更新云函数产物，用 `pnpm run build`。
+
+### 仅更新新前端（openlist-web）
+
+```bash
+FRONTEND_VERSION=vX.Y.Z pnpm run build:dual   # 固定 openlist-web 的 Release tag
+pnpm run build:dual                           # 不写 FRONTEND_VERSION 则取最新 Release
+# 触发部署
+```
+
+`FRONTEND_VERSION` 在 openlist-web 里被解释为 **Release tag**（如 `v0.1.0`）。
+
+### 同时更新两者
+
+```bash
+pnpm run build
+```
+
+一条命令完成：下载最新官方前端 → 下载最新 openlist-web（前缀隔离到 `dist/web/`）→ 注入页内开关 →
+构建云函数产物。这是 EdgeOne 部署使用的命令（`edgeone.json` 的 `buildCommand`）。
+
+### 版本固定与回滚
+
+- **固定版本**：`FRONTEND_VERSION`。官方前端为 npm 版本号（如 `4.2.6`），openlist-web 为 Release tag
+  （如 `v0.1.0`）。注意两者共用这个变量名 —— 若需要同时固定两者，请分别用
+  `FRONTEND_VERSION=4.2.6 pnpm run fetch:frontend` 固定官方前端后，再用
+  `FRONTEND_VERSION=v0.1.0 pnpm run build:dual` 固定新前端（后一步会重新拉官方前端为最新，
+  因此更稳的做法是在平台上设置 `FRONTEND_VERSION` 并在升级时手动改回已知可用的值）。
+- **回滚到上一版本**：把 `FRONTEND_VERSION` 改回上一个可用的 tag/版本号，重新执行 `pnpm run build` 并部署。
+  仓库不含任何持久版本状态，重新构建即等于回滚。
+- **彻底移除新前端**：不执行 `build:dual`（即不再生成 `dist/web/`），或在构建后删除 `dist/web`；
+  同时删掉浏览器里的 `oe_frontend` cookie。此时页面只有官方前端，`middleware.js` 遇到
+  `oe_frontend=web` 会自然回落 `/index.html`（官方壳），不会 404。
+
+### GitHub 下载加速（`FRONTEND_MIRROR`）
+
+国内网络或 CI 访问 GitHub Release 慢时，设置镜像前缀（会拼在 `https://github.com` 之前）：
+
+```bash
+FRONTEND_MIRROR=https://mirror.example/ FRONTEND_VERSION=v0.1.0 pnpm run build:dual
+```
+
+- 值必须以 `/` 结尾（脚本会自动补齐）。
+- 在 **CI / 平台构建** 里，把它加到「环境变量」中（EdgeOne：项目设置 → 环境变量；GitHub Actions：
+  workflow 的 `env:` 或仓库 Variables），不要写进代码。
+- 镜像只影响 openlist-web 的 Release 下载；官方前端走 npm registry，可用 `FRONTEND_REGISTRY` 换源。
+
+### 常见问题排查
+
+| 现象 | 排查方向 |
+| --- | --- |
+| 页面没有「切换」按钮 | 构建日志里是否出现「openlist-web 获取失败，本次部署仅包含官方前端」；确认 `dist/web/index.html` 是否存在；确认页面没被 CDN 缓存旧 `index.html` |
+| 点击后页面没变 | 浏览器是否拦截了 cookie（隐私模式 / 第三方 cookie 策略）；确认 `dist/web/index.html` 真实存在；检查 `middleware.js` 是否已随本次部署生效 |
+| 新前端白屏 | `/web-assets/` 前缀替换失败。看构建日志里 `/assets/` 的命中次数，若为 0 说明产物结构变了（会打印警告）；也可打开 `dist/web/index.html` 确认引用的是 `/web-assets/...` |
+| 登录态丢失 / 需要重新登录 | 两套前端同域、cookie 同名，字段结构不同会互相覆盖。切换后重新登录一次即可 |
+| 静态资源 404 | 检查是否配置了 `ASSET_URLS`（应为空）；检查 `edgeone.json` 是否包含 `/web-assets/*`、`/web-static/*` 的缓存头规则 |
+
+### 部署后校验清单
+
+1. 访问 `/` → 应出现官方前端；
+2. 页面里应能看到「切换到新前端」按钮（右上角或主题按钮旁）；
+3. 点击 → 页面刷新，**URL 保持 `/` 不变，内容变成新前端**，按钮文字变成「切换到官方前端」；
+4. 再次点击 → 回到官方前端；
+5. 直接访问 `/web/index.html` → 200，能正常加载；
+6. 打开开发者工具 Network，确认 `/web-assets/` 下的资源全部 200（不是 404 或返回 HTML）；
+7. 清除 cookie `oe_frontend` 后刷新 → 回到官方前端。
+
+---
+
 ## 1. 概览
 
 [openlist-web](https://github.com/FlintyLemming/openlist-web) 是一个社区维护的 **纯前端替换方案**：它只替换浏览器端界面，调用的是 OpenList 现有的后端 HTTP API。因此：
@@ -205,6 +364,9 @@ OpenList 数据目录 [/etc/openlist]:
 
 ## 7. 已知限制
 
+- **页内切换按钮的位置依赖 DOM 探测**：按钮会被插到「主题 / 暗夜切换」按钮的左侧，若某次前端改版改了该按钮的
+  DOM 结构或 aria-label/class，探测会失败，按钮降级为**右上角悬浮按钮**（功能不受影响，只是位置不同）。
+- **两套前端共享同域 cookie**：官方前端与 openlist-web 的登录 cookie 同名，切换后建议**重新登录**一次。
 - openlist-web 产物若缺少 `/public/init_status` 与 `/@init`，**首次初始化向导不可用**：全新部署请先用官方前端完成管理员初始化，再切到 openlist-web。本仓库在 openlist-web 模式下会打印警告但不会中断构建。
 - **不要为第三方前端配置 `ASSET_URLS`**：该变量指向官方 CDN 上的官方产物，哈希与 openlist-web 不一致，会导致静态资源 404。切换前请清空。
 - 前端必须与后端 **同源部署**，`VITE_API_URL` 应为 `"/"`。
@@ -213,8 +375,10 @@ OpenList 数据目录 [/etc/openlist]:
 
 ## 8. 与本仓库的关系
 
-本仓库只增加了一个可选的 **前端来源**：
+本仓库对前端只做「来源选择 + 双前端同域共存」，不改后端业务逻辑：
 
-- 不修改任何后端 API、路由；
-- 不修改 `edgeone.json`、`middleware.js`；
-- 默认构建流程（`pnpm run build`）与产物完全不变。
+- 不修改任何后端 API、路由（`src/` 内代码保持原样）；
+- `middleware.js` 仅在原有 SPA 兜底基础上增加「按 cookie `oe_frontend` 选择壳文件」的分流；
+- `edgeone.json` 仅新增 `/web-assets/*`、`/web-static/*` 的缓存头，`rewrites` / `buildCommand` / `outputDirectory` 不变；
+- 默认构建流程 `pnpm run build` 现在产出双前端（官方前端为默认页），openlist-web 获取失败时自动退化为
+  只有官方前端，不会让构建失败。

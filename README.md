@@ -141,11 +141,15 @@ pnpm run deploy:worker
 
 > 可选前端 [openlist-web](https://github.com/FlintyLemming/openlist-web)（默认仍为官方前端）：
 >
+> - **页内热切换**：默认页面是官方前端；页面内可一键切到 openlist-web（同域部署在 `/web/` 下，
+>   资源前缀 `/web-assets/`，靠 cookie `oe_frontend` 记住选择）
+> - **一条命令构建两套前端**：`pnpm run build` 同时产出官方前端 + openlist-web 并注入切换开关；
+>   只构建静态产物用 `pnpm run build:dual`
 > - 交互切换：`pnpm run build:pick`（回车 = 官方，输入 `2` = openlist-web）
-> - 命令切换：`pnpm run build:web` 或 `pnpm run fetch:frontend:web`
-> - 自查当前来源：`pnpm run frontend:current`
+> - 命令切换：`pnpm run build:web` 或 `pnpm run fetch:frontend:web`；自查当前来源：`pnpm run frontend:current`
 >
-> 详见 [docs/openlist-web-frontend.md](docs/openlist-web-frontend.md)。
+> 完整的部署与更新方案（首次部署、仅更新后端 / 仅更新某个前端、版本固定与回滚、下载加速、排查与校验清单）
+> 见 [docs/openlist-web-frontend.md](docs/openlist-web-frontend.md)。
 
 ---
 
