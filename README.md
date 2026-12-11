@@ -139,6 +139,8 @@ pnpm run deploy:worker
 - **UI 库**：Hope UI
 - **构建工具**：Vite
 
+> 可选前端 [openlist-web](https://github.com/FlintyLemming/openlist-web)：一行命令 `pnpm run build:web` 即可替换（默认仍为官方前端）。详见 [docs/openlist-web-frontend.md](docs/openlist-web-frontend.md)。
+
 ---
 
 

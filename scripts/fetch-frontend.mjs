@@ -6,11 +6,14 @@
  *
  * 产物来源优先级（高 -> 低）：
  *   1. FRONTEND_DIST 环境变量：已构建好的 dist 目录路径（最快，CI 缓存场景）
- *   2. FRONTEND_REPO 环境变量：本地官方前端仓库路径（自动 install + build）
- *   3. 同级目录 ../OpenList-Frontend（monorepo 布局，自动探测，自动 install + build）
- *   4. 默认：下载 npm 上【已发布】且兼容 Worker 初始化协议的 dist（版本取
+ *   2. FRONTEND_SOURCE=openlist-web：改用第三方前端 openlist-web 的预构建 dist
+ *      （GitHub Release 下载 + SHA256 校验，见 scripts/frontend-openlist-web.mjs；
+ *      默认 FRONTEND_SOURCE=official，不改变原有行为）
+ *   3. FRONTEND_REPO 环境变量：本地官方前端仓库路径（自动 install + build）
+ *   4. 同级目录 ../OpenList-Frontend（monorepo 布局，自动探测，自动 install + build）
+ *   5. 默认：下载 npm 上【已发布】且兼容 Worker 初始化协议的 dist（版本取
  *      registry 的 latest，可用 FRONTEND_VERSION 固定）
- *   5. 发布版尚未包含 Worker 初始化协议，或 FRONTEND_BUILD_FROM_SOURCE=1：
+ *   6. 发布版尚未包含 Worker 初始化协议，或 FRONTEND_BUILD_FROM_SOURCE=1：
  *      从 Git 克隆前端 main 分支并现构建
  *
  * 为什么默认取「已发布 dist」而不是「克隆 main 现构建」：
@@ -32,6 +35,7 @@
  *   FRONTEND_REPO=../OpenList-Frontend node scripts/fetch-frontend.mjs
  *   FRONTEND_VERSION=4.2.6 node scripts/fetch-frontend.mjs
  *   FRONTEND_BUILD_FROM_SOURCE=1 node scripts/fetch-frontend.mjs
+ *   FRONTEND_SOURCE=openlist-web node scripts/fetch-frontend.mjs
  *   node scripts/fetch-frontend.mjs
  */
 
@@ -40,6 +44,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+
+import { fetchOpenlistWebDist } from "./frontend-openlist-web.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 // 始终以仓库根目录为基准（无论从哪个 cwd 调用）
@@ -126,12 +132,14 @@ function supportsWorkerSetup(src) {
   return hasStatus && hasRoute
 }
 
-function replaceDist(src) {
+function replaceDist(src, options = {}) {
   console.log(`  Copying frontend dist: ${src} -> ${DEST}`)
   fs.rmSync(DEST, { recursive: true, force: true })
   fs.cpSync(src, DEST, { recursive: true })
   copyManifestToRoot()
-  stampFrontendVersion(src)
+  // 版本戳只对官方前端有意义：第三方产物没有 @openlist-frontend/* 版本号，
+  // 误戳会让运行时 ASSET_URLS 的 $version 指向错误版本、哈希资产 404。
+  if (options.stampVersion !== false) stampFrontendVersion(src)
   patchManifestCredentials()
   console.log(`✓ Frontend dist ready (${DEST})`)
 }
@@ -362,6 +370,31 @@ async function fetchPublishedDist() {
   }
 }
 
+/**
+ * 安装第三方前端 openlist-web 的产物。
+ *
+ * 与官方路径的差异：
+ *   - 跳过 stampFrontendVersion：产物不是 @openlist-frontend/* 包，戳官方版本号
+ *     会让 ASSET_URLS 的 $version 指向错误版本（哈希资产 404）。
+ *   - supportsWorkerSetup 不通过时只警告：openlist-web 可能尚未跟进 Worker 初始化
+ *     协议，中断构建会让「已经用官方前端初始化过」的部署无法升级前端。
+ *   - ASSET_URLS 已配置时警告：官方 CDN 里的资产是官方产物的哈希，第三方前端
+ *     永远匹配不上。
+ */
+function installOpenlistWebDist(src) {
+  replaceDist(src, { stampVersion: false })
+  if (!supportsWorkerSetup(DEST)) {
+    console.warn(
+      "  [fetch-frontend] openlist-web 产物缺少 /public/init_status 或 /@init：首次初始化向导可能不可用，建议先用官方前端完成初始化",
+    )
+  }
+  if (String(process.env.ASSET_URLS || "").trim()) {
+    console.warn(
+      "  [fetch-frontend] 检测到 ASSET_URLS 已配置：官方 CDN 资产注入不适用于第三方前端，产物哈希不匹配会导致 404，请清空 ASSET_URLS",
+    )
+  }
+}
+
 async function main() {
   console.log("[fetch-frontend] Fetching official frontend build artifacts...")
 
@@ -374,14 +407,21 @@ async function main() {
     return
   }
 
-  // 2. 本地前端仓库目录（显式指定）
+  // 2. 第三方前端 openlist-web（GitHub Release 预构建 dist + SHA256 校验）。
+  //    显式开关，默认 official 走原有全部流程，行为不变。
+  if ((process.env.FRONTEND_SOURCE || "").trim() === "openlist-web") {
+    await fetchOpenlistWebDist({ install: installOpenlistWebDist })
+    return
+  }
+
+  // 3. 本地前端仓库目录（显式指定）
   const localRepo = process.env.FRONTEND_REPO
   if (localRepo) {
     buildLocalRepo(localRepo)
     return
   }
 
-  // 3. 同级目录 ../OpenList-Frontend（monorepo 布局，自动探测）
+  // 4. 同级目录 ../OpenList-Frontend（monorepo 布局，自动探测）
   const siblingRepo = path.resolve(ROOT, "..", "OpenList-Frontend")
   if (fs.existsSync(path.join(siblingRepo, "package.json"))) {
     console.log(`  Detected sibling official frontend repo: ${siblingRepo}`)
@@ -389,14 +429,14 @@ async function main() {
     return
   }
 
-  // 4. 下载 npm 上已发布且兼容 Worker 初始化协议的 dist（默认）
+  // 5. 下载 npm 上已发布且兼容 Worker 初始化协议的 dist（默认）
   //    从 main 现构建的产物哈希与 CDN 不一致，会让路径 A 失效、npmmirror 之类的
   //    镜像完全不可用（详见文件头），故默认改为取已发布产物。
   if (process.env.FRONTEND_BUILD_FROM_SOURCE !== "1") {
     if (await fetchPublishedDist()) return
   }
 
-  // 5. 从 Git 克隆 main 并构建（显式要求源码构建，或发布版尚未兼容 Worker）
+  // 6. 从 Git 克隆 main 并构建（显式要求源码构建，或发布版尚未兼容 Worker）
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "openlist-frontend-"))
   console.log(
     `  Cloning official frontend: ${OFFICIAL_REPO_URL}#${OFFICIAL_REPO_REF}`,
